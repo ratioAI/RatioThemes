@@ -171,6 +171,7 @@ class Probe(private val ctx: Context, private val log: (String) -> Unit) {
             result.forEach { (pkg, r) -> log("  $pkg → $r") }
         }
         if (Shell.granted()) {
+            sh("Framework-Suche (Shell)", "for j in /system_ext/framework/*.jar /system/framework/*.jar /product/framework/*.jar; do unzip -l \"\$j\" 2>/dev/null | grep -q dex && (unzip -p \"\$j\" '*.dex' 2>/dev/null | grep -a -q 'miui/content/res/IThemeService' && echo \"gefunden: \$j\"); done 2>&1 | head -10")
             sh("Eigene Icons im System", "ls -la /data/system/theme/large_icons 2>&1 | head -20; ls -la /data/system/theme/ 2>&1 | grep -i icon")
             sh("Protokoll", "logcat -d -t 3000 2>/dev/null | grep -v -E 'SDM|OomAdjuster|MiInputBoost' | grep -i -E 'icon|ThemeService|customiz' | tail -40", 6000)
         }

@@ -6,20 +6,50 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.os.IBinder
+import android.os.Parcel
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
  * Spricht den exportierten ThemeService der Designs-App an (Aktion com.miui.service.THEMESERVICE).
  * Er bietet saveCustomizedIcon(paketname, bitmap): ein eigenes Icon für eine einzelne App.
- * Das Interface miui.content.res.IThemeService liegt im System (HyperOS-Framework), deshalb per Reflection.
- * Braucht weder Root noch Shizuku.
+ *
+ * Das Interface miui.content.res.IThemeService gehört zum HyperOS-Framework. Auf HyperOS 4 ist es im
+ * Klassenpfad normaler Apps nicht sichtbar, deshalb wird es nacheinander gesucht:
+ * 1. im eigenen Klassenpfad, 2. im Klassenpfad der Designs-App, 3. in den Framework-JARs des Systems.
+ * Gefunden wird die Transaktionsnummer (TRANSACTION_saveCustomizedIcon); der Aufruf selbst geht dann
+ * direkt über den Binder, ohne die Klasse im eigenen Prozess zu brauchen.
  */
 class IconService(private val ctx: Context, private val log: (String) -> Unit) {
 
     private val tm = "com.android.thememanager"
+    private val stubName = "miui.content.res.IThemeService\$Stub"
 
-    fun <T> withService(timeoutSec: Long = 10, block: (Any) -> T): T? {
+    private fun findStub(): Class<*>? {
+        runCatching { return Class.forName(stubName) }
+        log("Klasse nicht im eigenen Klassenpfad.")
+        runCatching {
+            val cl = ctx.createPackageContext(tm, Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY).classLoader
+            return Class.forName(stubName, false, cl).also { log("Klasse über die Designs-App gefunden.") }
+        }.onFailure { log("Nicht im Klassenpfad der Designs-App: ${it.javaClass.simpleName}") }
+        val jars = listOf("/system_ext/framework", "/system/framework", "/product/framework")
+            .flatMap { d -> java.io.File(d).listFiles { f -> f.name.endsWith(".jar") }?.toList() ?: emptyList() }
+            .filter { it.name.contains("miui", true) || it.name.contains("hyper", true) || it.name.contains("xiaomi", true) }
+        log("Durchsuche Framework-JARs: ${jars.joinToString { it.name }}")
+        for (jar in jars) {
+            runCatching {
+                val cl = dalvik.system.PathClassLoader(jar.absolutePath, ctx.classLoader)
+                return Class.forName(stubName, false, cl).also { log("Klasse gefunden in ${jar.absolutePath}") }
+            }
+        }
+        return null
+    }
+
+    private fun transactionCode(stub: Class<*>?, method: String): Int? = stub?.let {
+        runCatching { it.getDeclaredField("TRANSACTION_$method").apply { isAccessible = true }.getInt(null) }.getOrNull()
+    }
+
+    fun <T> withBinder(timeoutSec: Long = 10, block: (IBinder) -> T): T? {
         var binder: IBinder? = null
         val latch = CountDownLatch(1)
         val conn = object : ServiceConnection {
@@ -27,18 +57,12 @@ class IconService(private val ctx: Context, private val log: (String) -> Unit) {
             override fun onServiceDisconnected(name: ComponentName?) {}
         }
         val intent = Intent("com.miui.service.THEMESERVICE").setPackage(tm)
-        val bound = try { ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE) } catch (t: Throwable) {
-            log("bindService fehlgeschlagen: ${t.javaClass.simpleName}: ${t.message}"); false
-        }
+        val bound = runCatching { ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE) }
+            .onFailure { log("bindService fehlgeschlagen: ${it.javaClass.simpleName}: ${it.message}") }.getOrDefault(false)
         if (!bound) { log("ThemeService nicht gefunden oder nicht erlaubt."); return null }
         try {
             if (!latch.await(timeoutSec, TimeUnit.SECONDS) || binder == null) { log("ThemeService antwortet nicht."); return null }
-            val stub = Class.forName("miui.content.res.IThemeService\$Stub")
-            val service = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
-                ?: run { log("asInterface lieferte null."); return null }
-            val methods = service.javaClass.methods.filter { it.declaringClass.name.contains("IThemeService") }
-            log("ThemeService verbunden. Methoden: " + methods.joinToString { "${it.name}(${it.parameterTypes.joinToString { p -> p.simpleName }})" })
-            return block(service)
+            return block(binder!!)
         } catch (t: Throwable) {
             log("Fehler: ${t.javaClass.simpleName}: ${t.cause?.message ?: t.message}")
             return null
@@ -47,12 +71,35 @@ class IconService(private val ctx: Context, private val log: (String) -> Unit) {
         }
     }
 
-    /** Gibt je Paket zurück, ob die Designs-App das Icon angenommen hat. */
-    fun saveIcons(icons: Map<String, Bitmap>): Map<String, String> = withService { service ->
-        val m = service.javaClass.getMethod("saveCustomizedIcon", String::class.java, Bitmap::class.java)
+    /** Gibt je Paket zurück, was die Designs-App geantwortet hat. */
+    fun saveIcons(icons: Map<String, Bitmap>): Map<String, String> = withBinder { binder ->
+        val descriptor = binder.interfaceDescriptor
+        log("ThemeService verbunden. Schnittstelle: $descriptor")
+        val stub = findStub()
+        if (stub != null) {
+            val codes = stub.declaredFields.filter { it.name.startsWith("TRANSACTION_") }
+                .joinToString { f -> f.isAccessible = true; "${f.name.removePrefix("TRANSACTION_")}=${f.getInt(null)}" }
+            log("Transaktionen: $codes")
+        }
+        val code = transactionCode(stub, "saveCustomizedIcon")
+            ?: run { log("Transaktionsnummer für saveCustomizedIcon unbekannt – breche ab, um nichts Falsches aufzurufen."); return@withBinder emptyMap() }
         icons.mapValues { (pkg, bmp) ->
-            runCatching { m.invoke(service, pkg, bmp)?.toString() ?: "null" }
-                .getOrElse { "Fehler: ${it.cause?.javaClass?.simpleName ?: it.javaClass.simpleName}: ${it.cause?.message ?: it.message}" }
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(descriptor ?: "miui.content.res.IThemeService")
+                data.writeString(pkg)
+                // AIDL-Format für Parcelable-Parameter: 1 = vorhanden, dann der Inhalt
+                data.writeInt(1)
+                bmp.writeToParcel(data, 0)
+                binder.transact(code, data, reply, 0)
+                reply.readException()
+                "Antwort: ${reply.readInt() != 0}"
+            } catch (t: Throwable) {
+                "Fehler: ${t.javaClass.simpleName}: ${t.message}"
+            } finally {
+                data.recycle(); reply.recycle()
+            }
         }
     } ?: emptyMap()
 }
