@@ -154,9 +154,38 @@ class Probe(private val ctx: Context, private val log: (String) -> Unit) {
         log("== Stufe 3: Icons und Lizenzprüfung ==")
         if (!Shell.granted()) { log("Shizuku fehlt."); return }
         sh("Icons im aktiven Theme", "ls -la /data/system/theme/icons 2>&1; ls /data/system/theme_magic/customized_icons 2>&1 | head -10")
-        sh("Systemprotokoll (Lizenz/Theme)", "logcat -d -t 4000 2>/dev/null | grep -i -E 'rights|drm|isLegal|413|ThemeReceiver|CHECK_TIME|thememanager.*(apply|error|fail)' | tail -60", 6000)
+        sh("Systemprotokoll (Lizenz/Theme)", "logcat -d 2>/dev/null | grep -v SDM | grep -i -E 'thememanager|ThemeReceiver|DrmManager|isLegal|downloadRight|rights file|CHECK_TIME' | tail -60", 6000)
         sh("Zeitstempel", "stat -c 'geändert: %y' /data/system/theme 2>&1")
         log("Wichtig: Sind die gelben Test-Icons auf dem Startbildschirm zu sehen? Bitte im Protokoll mit Ja/Nein antworten.")
+    }
+
+    // ---------------------------------------------------------------- Bibliothek komplett auslesen
+    /** Schreibt alles, was zum Nachbauen eines lokalen Imports nötig ist, in eine Textdatei und gibt sie zurück. */
+    fun dumpLibrary(): File? {
+        log("== Bibliothek auslesen ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return null }
+        val sb = StringBuilder()
+        fun part(title: String, cmd: String) {
+            val r = Shell.run(cmd, 60)
+            sb.append("\n\n########## ").append(title).append("\n\$ ").append(cmd).append("\n").append(r.text())
+        }
+        part("Import-Dateien", "for f in $tmData/import/theme/*; do echo \"--- \$f\"; cat \"\$f\"; echo; done")
+        part("Import-IDs in meta suchen", "for f in $tmData/import/theme/*; do id=\$(basename \"\$f\" .mrm); grep -rl \"\$id\" $tmData/meta 2>/dev/null; done | sort -u")
+        part("Meta-Ordner", "for d in $tmData/meta/*; do echo \"--- \$d\"; ls -la \"\$d\"; done")
+        part("Neuester Theme-Eintrag (voll)", "f=\$(ls -t $tmData/meta/theme/*.mrm | head -1); echo \$f; cat \"\$f\"")
+        part("Je ein Teil-Eintrag (voll)", "for d in icons lockscreen lockstyle wallpaper launcher; do f=\$(ls -t $tmData/meta/\$d/*.mrm 2>/dev/null | head -1); echo \"--- \$d: \$f\"; [ -n \"\$f\" ] && cat \"\$f\"; echo; done")
+        part("Content-Größen", "ls -laR $tmData/content | head -120")
+        part("Preview-Ordner", "ls -laR $tmData/preview | head -60")
+        part("Rechte (Bibliothek)", "ls -la $tmData/rights/theme; for f in \$(ls -t $tmData/rights/theme/*.mra | head -1); do echo \"--- \$f\"; head -c 2500 \"\$f\"; done")
+        part("Aktives Theme: config.config", "cat /data/system/theme/config.config")
+        part("Aktives Theme: rights", "ls -la /data/system/theme/rights")
+        part("Designs-App: Links und Aktivitäten", "dumpsys package $tm | grep -i -E 'ViewLocalResource|scheme|Import|LocalResource|mtz|Activity' | head -120")
+        part("Designs-App: Protokoll", "logcat -d 2>/dev/null | grep -i -E 'thememanager|ThemeReceiver|DrmManager|isLegal|downloadRight|CHECK_TIME' | grep -v SDM | tail -120")
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        val f = File(dir, "bibliothek-${System.currentTimeMillis() / 1000}.txt")
+        f.writeText(sb.toString())
+        log("Fertig: ${f.name} (${f.length() / 1024} KB). Wird jetzt zum Teilen angeboten.")
+        return f
     }
 
     // ---------------------------------------------------------------- Zurücksetzen beobachten
