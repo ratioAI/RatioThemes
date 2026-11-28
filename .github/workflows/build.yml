@@ -1,0 +1,128 @@
+name: Bauen und testen
+
+on:
+  push:
+    branches: ['**', '!ci-results']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Legt einmalig den Signaturschlüssel an (verschlüsselt mit dem Secret KEYSTORE_PASSWORD) und committet ihn.
+  # Fehlt das Secret, wird die APK nur mit dem Debug-Schlüssel signiert (reicht für den Machbarkeitstest).
+  keystore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref }}" }
+      - name: Schlüssel anlegen, falls noch keiner da ist
+        env:
+          PW: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -f android/keystore/release.jks.enc ]; then echo "Schlüssel vorhanden"; exit 0; fi
+          if [ -z "$PW" ]; then echo "::warning::KEYSTORE_PASSWORD fehlt – APK wird mit Debug-Schlüssel signiert"; exit 0; fi
+          fail() { echo "::error::$1"; exit 1; }
+          keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storetype PKCS12 -storepass:env PW -keypass:env PW -alias ratiothemes \
+            -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=RatioThemes, O=ratioAI" 2> "$RUNNER_TEMP/kt.log" \
+            || fail "keytool: $(tail -c 300 "$RUNNER_TEMP/kt.log" | tr '\n' ' ')"
+          mkdir -p android/keystore
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$RUNNER_TEMP/release.jks" -out android/keystore/release.jks.enc -pass env:PW \
+            || fail "openssl fehlgeschlagen"
+          rm "$RUNNER_TEMP/release.jks"
+          git config user.name "ci"; git config user.email "ci@ratiothemes.local"
+          git add android/keystore/release.jks.enc
+          git commit -m "chore: Signaturschlüssel angelegt [skip ci]" || fail "commit fehlgeschlagen"
+          git push origin "HEAD:${GITHUB_REF_NAME}" 2> "$RUNNER_TEMP/push.log" || fail "push: $(tail -c 300 "$RUNNER_TEMP/push.log" | tr '\n' ' ')"
+
+  android:
+    needs: keystore
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref }}" }
+      - name: Schlüssel entschlüsseln
+        env:
+          PW: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          git pull -q --ff-only origin "${GITHUB_REF_NAME}" || true
+          echo "RT_VERSION_CODE=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+          echo "RT_VERSION_NAME=0.${{ github.run_number }}" >> "$GITHUB_ENV"
+          if ! { [ -f android/keystore/release.jks.enc ] && [ -n "$PW" ]; }; then
+            echo "kein Schlüssel – APK wird mit Debug-Schlüssel signiert"; exit 0
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in android/keystore/release.jks.enc -out "$RUNNER_TEMP/release.jks" -pass env:PW
+          echo "RT_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Tests und APK
+        id: build
+        working-directory: android
+        env:
+          RT_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease --console=plain 2>&1 | tee ../android.log
+          cp app/build/outputs/apk/release/app-release.apk ../RatioThemes.apk
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          "$ANDROID_HOME/build-tools/$BT/apksigner" verify --verbose --print-certs ../RatioThemes.apk 2>&1 | grep -E "Verified using|Signer #1 certificate DN|DOES NOT VERIFY|ERROR" | tee -a ../android.log
+      - name: Zusammenfassung
+        if: always()
+        run: python3 tools/summarize.py android "${{ steps.build.outcome }}" android.log android/app/build/test-results > result-android.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: result-android, path: result-android.md }
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with: { name: apk, path: RatioThemes.apk }
+
+  report:
+    needs: [keystore, android]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/res
+      - name: Ergebnis in Branch ci-results schreiben
+        run: |
+          R="${{ runner.temp }}/res"
+          [ -f "$R/result-android.md" ] || echo "## android: missing" > "$R/result-android.md"
+          { echo "# ${GITHUB_SHA} (${GITHUB_REF_NAME})"; cat "$R"/result-android.md; } > "$R/all.md"
+          git config user.name "ci"; git config user.email "ci@ratiothemes.local"
+          if git ls-remote --exit-code origin ci-results >/dev/null; then
+            git fetch -q --depth=1 origin ci-results && git checkout -q -B ci-results FETCH_HEAD
+          else
+            git checkout -q --orphan ci-results && git rm -rfq .
+          fi
+          mkdir -p results && cp "$R/all.md" "results/${GITHUB_SHA}.md" && cp "$R/all.md" latest.md
+          git add results latest.md && git commit -qm "Ergebnis ${GITHUB_SHA}"
+          for i in 1 2 3; do git push -q origin ci-results && break; git fetch -q --depth=1 origin ci-results && git rebase -q FETCH_HEAD; done
+
+  release:
+    needs: [android]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: apk, path: dl }
+      # Fester Download-Link: https://github.com/ratioAI/RatioThemes/releases/latest/download/RatioThemes.apk
+      - name: Als Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view test >/dev/null 2>&1 || gh release create test --latest --title "RatioThemes Testversion" --notes "Automatisch gebaut aus dem aktuellen Stand von main."
+          gh release upload test dl/RatioThemes.apk --clobber

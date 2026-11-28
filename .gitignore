@@ -1,0 +1,19 @@
+# Gradle/Android
+*.iml
+.gradle/
+.idea/
+.kotlin/
+local.properties
+build/
+captures/
+*.apk
+*.aab
+*.keystore
+# .NET
+bin/
+obj/
+TestResults/
+*.user
+.vs/
+# Arbeitsdateien
+.DS_Store
