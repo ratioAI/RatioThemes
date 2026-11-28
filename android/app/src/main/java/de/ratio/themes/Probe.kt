@@ -159,6 +159,24 @@ class Probe(private val ctx: Context, private val log: (String) -> Unit) {
         log("Wichtig: Sind die gelben Test-Icons auf dem Startbildschirm zu sehen? Bitte im Protokoll mit Ja/Nein antworten.")
     }
 
+    // ---------------------------------------------------------------- Test 6: Icons über den ThemeService
+    fun stage6IconService() {
+        log("== Test 6: einzelne Icons über den ThemeService der Designs-App ==")
+        val apps = listOf("com.android.settings", "com.android.camera", "com.miui.gallery", "com.android.deskclock")
+        val icons = apps.associateWith { TestImages.icon(TestImages.TEST_ICON_APPS[it] ?: "?") }
+        val result = IconService(ctx, log).saveIcons(icons)
+        if (result.isEmpty()) {
+            log("Kein Ergebnis – der Dienst ließ sich nicht nutzen (Details oben).")
+        } else {
+            result.forEach { (pkg, r) -> log("  $pkg → $r") }
+        }
+        if (Shell.granted()) {
+            sh("Eigene Icons im System", "ls -la /data/system/theme/large_icons 2>&1 | head -20; ls -la /data/system/theme/ 2>&1 | grep -i icon")
+            sh("Protokoll", "logcat -d -t 3000 2>/dev/null | grep -v -E 'SDM|OomAdjuster|MiInputBoost' | grep -i -E 'icon|ThemeService|customiz' | tail -40", 6000)
+        }
+        log("Bitte prüfen: Haben Einstellungen, Kamera, Galerie und Uhr jetzt ein gelbes Icon? Evtl. Startbildschirm kurz neu laden (andere Seite und zurück).")
+    }
+
     // ---------------------------------------------------------------- Test 5: eigener Bibliothek-Eintrag
     private val stagingDir get() = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "lib")
 
