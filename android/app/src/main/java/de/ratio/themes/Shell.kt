@@ -35,11 +35,16 @@ object Shell {
             val err = StringBuilder()
             val t1 = thread { runCatching { out.append(p.inputStream.bufferedReader().readText()) } }
             val t2 = thread { runCatching { err.append(p.errorStream.bufferedReader().readText()) } }
-            val done = p.waitFor(timeoutSec, TimeUnit.SECONDS)
-            if (!done) p.destroy()
+            // Nicht p.waitFor(timeout, unit) verwenden: Shizukus RemoteProcess wirft dort
+            // IllegalArgumentException statt IllegalThreadStateException. Darum blockierend in eigenem Thread warten.
+            var code: Int? = null
+            val waiter = thread { runCatching { code = p.waitFor() } }
+            waiter.join(TimeUnit.SECONDS.toMillis(timeoutSec))
+            val done = code != null
+            if (!done) runCatching { p.destroy() }
             t1.join(2000)
             t2.join(2000)
-            Result(if (done) p.exitValue() else -2, out.toString().trim(), err.toString().trim() + if (done) "" else " (Zeitüberschreitung)")
+            Result(code ?: -2, out.toString().trim(), err.toString().trim() + if (done) "" else " (Zeitüberschreitung)")
         } catch (t: Throwable) {
             Result(-3, "", "${t.javaClass.simpleName}: ${t.cause?.message ?: t.message}")
         }
