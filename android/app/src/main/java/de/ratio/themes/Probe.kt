@@ -1,0 +1,169 @@
+package de.ratio.themes
+
+import android.app.WallpaperManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.os.Build
+import androidx.core.content.FileProvider
+import java.io.File
+
+/**
+ * Meilenstein 0: prüft auf dem echten Gerät, welche Wege zum Anwenden von Themes funktionieren.
+ * Alles wird ins Protokoll geschrieben, damit es ausgewertet werden kann.
+ */
+class Probe(private val ctx: Context, private val log: (String) -> Unit) {
+
+    private val tm = "com.android.thememanager"
+    private val tmData = "/sdcard/Android/data/$tm/files/MIUI/theme/.data"
+    private val editorActivity = "$tm/$tm.ApplyThemeForScreenshot"
+    private val shared = "/sdcard/Download/RatioThemes"
+
+    private fun sh(label: String, cmd: String, maxChars: Int = 3000): Shell.Result {
+        val r = Shell.run(cmd)
+        val body = r.text().ifBlank { "(leer)" }.let { if (it.length > maxChars) it.take(maxChars) + "\n… (gekürzt)" else it }
+        log("\$ $label [exit ${r.code}]\n$body")
+        return r
+    }
+
+    // ---------------------------------------------------------------- Diagnose
+    fun diagnose() {
+        log("== Diagnose ==")
+        log("Gerät: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
+        log("Shizuku läuft: ${Shell.running()}, Berechtigung: ${Shell.granted()}, UID: ${Shell.uid()}")
+        if (!Shell.granted()) {
+            log("Ohne Shizuku nur Stufe 1 möglich.")
+            return
+        }
+        sh("HyperOS", "getprop ro.mi.os.version.name; getprop ro.mi.os.version.incremental; getprop ro.product.mod_device; getprop ro.miui.region")
+        sh("Designs-App Version", "dumpsys package $tm | grep -m 4 -E 'versionName|versionCode|lastUpdateTime'")
+        sh("support3.0-Marker", "dumpsys package $tm | grep -c 'com.android.thememanager.support3.0'")
+        sh("Editor-Einstieg", "cmd package resolve-activity --components -n $editorActivity 2>&1 | head -5")
+        sh("AOD-Paket", "pm list packages com.miui.aod")
+        sh("Bibliothek", "ls -la $tmData 2>&1; ls $tmData/meta 2>&1")
+        sh("Theme-Einträge (meta/theme)", "ls -la $tmData/meta/theme 2>&1 | head -20")
+        sh("Beispiel-Eintrag (.mrm)", "f=\$(ls $tmData/meta/theme/*.mrm 2>/dev/null | head -1); echo \$f; [ -n \"\$f\" ] && head -c 3500 \"\$f\"")
+        sh("Inhalte (content)", "ls $tmData/content 2>&1; ls $tmData/content/* 2>&1 | head -30")
+        sh("Import-Ordner", "ls -laR $tmData/import 2>&1 | head -30")
+        sh("Lizenzen", "ls $tmData/rights/theme 2>&1 | head -10; ls $tmData/rights/theme 2>/dev/null | wc -l")
+        sh("Aktives Theme", "ls -la /data/system/theme 2>&1 | head -30; stat -c 'geändert: %y' /data/system/theme 2>&1")
+        sh("Icon-Cache", "ls -la /data/system/theme_magic 2>&1 | head; ls /data/system/theme_magic/customized_icons 2>&1 | head -5")
+        sh("Schreibtest Bibliothek", "touch $tmData/.ratio_test && echo schreibbar && rm $tmData/.ratio_test")
+        log("== Diagnose fertig ==")
+    }
+
+    // ---------------------------------------------------------------- Stufe 1
+    fun stage1Wallpaper() {
+        log("== Stufe 1: Hintergrund über WallpaperManager ==")
+        try {
+            val wm = WallpaperManager.getInstance(ctx)
+            val home = TestImages.wallpaper(Color.rgb(0, 140, 255), Color.rgb(120, 40, 220), "Stufe 1 · Start")
+            val lock = TestImages.wallpaper(Color.rgb(255, 90, 120), Color.rgb(255, 170, 40), "Stufe 1 · Sperre")
+            wm.setBitmap(home, null, true, WallpaperManager.FLAG_SYSTEM)
+            wm.setBitmap(lock, null, true, WallpaperManager.FLAG_LOCK)
+            log("OK: Start- und Sperrbildschirm-Hintergrund gesetzt. Bitte auf dem Handy nachsehen.")
+        } catch (t: Throwable) {
+            log("FEHLER: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    // ---------------------------------------------------------------- Test-Theme bauen
+    fun buildTestTheme(): File {
+        val icons = TestImages.TEST_ICON_APPS.mapValues { TestImages.png(TestImages.icon(it.value)) }
+        val home = TestImages.jpg(TestImages.wallpaper(Color.rgb(20, 160, 90), Color.rgb(10, 60, 120), "Stufe 2 · Start"))
+        val lock = TestImages.jpg(TestImages.wallpaper(Color.rgb(20, 20, 30), Color.rgb(20, 160, 90), "Stufe 2 · Sperre"))
+        val bytes = MtzBuilder.build(
+            MtzBuilder.Parts(
+                title = "RatioThemes Test",
+                homeWallpaperJpg = home,
+                lockWallpaperJpg = lock,
+                icons = icons,
+                lockscreenManifest = MtzBuilder.testLockscreen("RATIOTHEMES TEST"),
+                previewJpg = home,
+            )
+        )
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        val f = File(dir, "RatioTest.mtz")
+        f.writeBytes(bytes)
+        log("Test-Theme gebaut: ${f.absolutePath} (${bytes.size / 1024} KB, ${icons.size} gelbe Icons, Sperrbildschirm mit Text „RATIOTHEMES TEST“)")
+        return f
+    }
+
+    private fun themeStamp(): String = Shell.run("stat -c %Y /data/system/theme 2>&1").text()
+
+    // ---------------------------------------------------------------- Stufe 2 + 3
+    fun stage2FullTheme() {
+        log("== Stufe 2/3: volles Test-Theme ==")
+        val f = buildTestTheme()
+        if (!Shell.granted()) {
+            log("Shizuku fehlt: Theme liegt nur in der App. Abbruch.")
+            return
+        }
+        val before = themeStamp()
+        log("Zeitstempel aktives Theme vorher: $before")
+        sh("In Downloads kopieren", "mkdir -p $shared && cp '${f.absolutePath}' $shared/RatioTest.mtz && ls -la $shared")
+
+        val editor = Shell.run("cmd package resolve-activity --components -n $editorActivity 2>&1").text()
+        val hasEditor = editor.contains("ApplyThemeForScreenshot") && !editor.contains("No activity", ignoreCase = true)
+        if (hasEditor) {
+            val v3 = Shell.run("dumpsys package $tm | grep -c 'com.android.thememanager.support3.0'").out.trim().toIntOrNull() ?: 0
+            log("Editor-Einstieg vorhanden (support3.0: ${v3 > 0}). Wende an wie Xiaomis Theme-Editor …")
+            if (v3 > 0) {
+                val target = "/sdcard/Android/data/$tm/files/temp.mtz"
+                sh("Schritt init", "rm -f /sdcard/Download/auto/temp.mtz; am start -n $editorActivity -e api_called_from ThemeEditor -e ver2_step ver2_step_init")
+                Thread.sleep(1500)
+                sh("Kopieren", "cp '${f.absolutePath}' $target && ls -la $target")
+                sh("Schritt apply", "am start -n $editorActivity -e api_called_from ThemeEditor -e ver2_step ver2_step_apply -e theme_file_path $target")
+            } else {
+                sh("Kopieren", "cp '${f.absolutePath}' /sdcard/temp.mtz")
+                sh("Anwenden", "am start -n $editorActivity -e api_called_from ThemeEditor -e theme_file_path /sdcard/temp.mtz")
+            }
+        } else {
+            log("Kein Editor-Einstieg (typisch für globale Firmware). Versuche, die .mtz der Designs-App zu übergeben …")
+            openInThemeManager(f)
+        }
+
+        log("Warte 10 Sekunden …")
+        Thread.sleep(10_000)
+        val after = themeStamp()
+        log("Zeitstempel aktives Theme nachher: $after → ${if (after != before) "GEÄNDERT (Theme wurde angewendet)" else "unverändert"}")
+        sh("Aktives Theme jetzt", "ls -la /data/system/theme 2>&1 | head -30")
+        log("Bitte prüfen: Grüner Hintergrund? Gelbe Icons (Einstellungen, Kamera, Galerie …)? Sperrbildschirm mit „RATIOTHEMES TEST“?")
+    }
+
+    private fun openInThemeManager(f: File) {
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+        val i = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/octet-stream")
+            setPackage(tm)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            ctx.startActivity(i)
+            log("Designs-App hat die Datei angenommen (Ansicht geöffnet). Wenn dort „Anwenden“ erscheint: bitte tippen.")
+        } catch (e: ActivityNotFoundException) {
+            log("Designs-App nimmt .mtz nicht direkt an. Datei liegt unter Download/RatioThemes/RatioTest.mtz für einen Import von Hand.")
+        } catch (t: Throwable) {
+            log("Öffnen fehlgeschlagen: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    // ---------------------------------------------------------------- Stufe 3: Lizenz und Icons prüfen
+    fun stage3Check() {
+        log("== Stufe 3: Icons und Lizenzprüfung ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return }
+        sh("Icons im aktiven Theme", "ls -la /data/system/theme/icons 2>&1; ls /data/system/theme_magic/customized_icons 2>&1 | head -10")
+        sh("Systemprotokoll (Lizenz/Theme)", "logcat -d -t 4000 2>/dev/null | grep -i -E 'rights|drm|isLegal|413|ThemeReceiver|CHECK_TIME|thememanager.*(apply|error|fail)' | tail -60", 6000)
+        sh("Zeitstempel", "stat -c 'geändert: %y' /data/system/theme 2>&1")
+        log("Wichtig: Sind die gelben Test-Icons auf dem Startbildschirm zu sehen? Bitte im Protokoll mit Ja/Nein antworten.")
+    }
+
+    // ---------------------------------------------------------------- Zurücksetzen beobachten
+    fun checkStillActive() {
+        log("== Hält das Theme? ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return }
+        sh("Aktives Theme", "stat -c 'geändert: %y' /data/system/theme 2>&1; ls /data/system/theme 2>&1 | head -20")
+        sh("Rücksetz-Hinweise im Protokoll", "logcat -d -t 4000 2>/dev/null | grep -i -E 'CHECK_TIME|restore|reset.*theme|trial' | tail -30", 4000)
+    }
+}
