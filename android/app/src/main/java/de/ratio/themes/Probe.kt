@@ -219,6 +219,77 @@ class Probe(private val ctx: Context, private val log: (String) -> Unit) {
         log("Bitte prüfen: Hat Einstellungen (oder Kamera/Galerie/Uhr) jetzt ein gelbes Icon?")
     }
 
+    // ---------------------------------------------------------------- Test 7: Import über Xiaomis Backup-App
+    private val lastBackupId get() = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "last_backup_id.txt")
+
+    private fun backupDevice(): MiuiBackup.Device {
+        val pm = ctx.packageManager
+        val info = pm.getPackageInfo(tm, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        val sigs = info.signingInfo?.apkContentsSigners.orEmpty().map { it.toCharsString() }
+        val installer = runCatching { pm.getInstallSourceInfo(tm).installingPackageName.orEmpty() }.getOrDefault("")
+        val os = Shell.run("getprop ro.mi.os.version.incremental").out.ifBlank { Build.DISPLAY }
+        val free = runCatching { android.os.Environment.getExternalStorageDirectory().usableSpace }.getOrDefault(0L)
+        return MiuiBackup.Device(info.longVersionCode, Build.VERSION.SDK_INT, installer, sigs, Build.DEVICE, os, free)
+    }
+
+    fun stage7Backup() {
+        log("== Test 7: Theme als Backup für Xiaomis Backup-App ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return }
+        val dev = backupDevice()
+        log("Designs-App ${dev.versionCode}, Signaturen: ${dev.signatures.size}, Installer: ${dev.installer.ifBlank { "-" }}")
+        if (dev.signatures.isEmpty()) { log("Signatur der Designs-App nicht lesbar – Abbruch."); return }
+
+        val icons = TestImages.TEST_ICON_APPS.mapValues { TestImages.png(TestImages.icon(it.value)) }
+        val home = TestImages.jpg(TestImages.wallpaper(Color.rgb(20, 160, 90), Color.rgb(10, 60, 120), "Test 7 · Start"))
+        val lock = TestImages.jpg(TestImages.wallpaper(Color.rgb(20, 20, 30), Color.rgb(20, 160, 90), "Test 7 · Sperre"))
+        val lockMaml = MtzBuilder.testLockscreen("RATIOTHEMES TEST 7")
+        val parts = linkedMapOf(
+            "icons" to MtzBuilder.zip(icons.mapKeys { "res/drawable-xxhdpi/${it.key}.png" }),
+            "lockstyle" to MtzBuilder.zip(mapOf("advance/manifest.xml" to lockMaml.toByteArray())),
+            "wallpaper" to home,
+            "lockscreen" to lock,
+        )
+        val mtz = MtzBuilder.build(MtzBuilder.Parts(title = "RatioThemes Test 7", homeWallpaperJpg = home, lockWallpaperJpg = lock,
+            icons = icons, lockscreenManifest = lockMaml, previewJpg = home))
+        val built = MiuiBackup.build("RatioThemes Test 7", parts, mtz, mapOf("preview_cover_0.jpg" to home), dev)
+        val dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "bak").apply { deleteRecursively(); mkdirs() }
+        File(dir, MiuiBackup.BAK_NAME).writeBytes(built.bak)
+        File(dir, "descript.xml").writeText(MiuiBackup.descriptXml(built.bak.size.toLong(), dev))
+        lastBackupId.writeText(built.themeId)
+        val folder = "/sdcard/MIUI/backup/AllBackup/" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        sh("Backup ablegen", "mkdir -p '$folder' && cp '${dir.absolutePath}/${MiuiBackup.BAK_NAME}' '${dir.absolutePath}/descript.xml' '$folder/' && ls -la '$folder'")
+        log("Theme-ID: ${built.themeId} (${built.bak.size / 1024} KB)")
+        val i = Intent("miui.intent.backup.LOCAL_HOME_ACTIVITY").apply {
+            component = android.content.ComponentName("com.miui.backup", "com.miui.backup.local.LocalHomeActivity")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(i); log("Backup-App geöffnet.") }
+            .onFailure { log("Backup-App ließ sich nicht direkt öffnen (${it.javaClass.simpleName}). Bitte von Hand: Einstellungen → Über das Telefon → Sichern und wiederherstellen → Dieses Gerät.") }
+        log("In der Backup-App: Wiederherstellen → das neueste Backup (gerade eben, Designs) wählen → Wiederherstellen. Danach zurück und „7b“ tippen.")
+    }
+
+    fun stage7Open() {
+        log("== Test 7b: wiederhergestelltes Theme öffnen ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return }
+        val id = runCatching { lastBackupId.readText().trim() }.getOrNull() ?: run { log("Erst Test 7 ausführen."); return }
+        val r = sh("Im Katalog angekommen?", "ls -la $tmData/meta/theme/$id.mrm $tmData/content/icons/ 2>&1 | head; ls -la /sdcard/Android/data/$tm/files/MIUI/theme/ 2>&1 | head")
+        if (!r.text().contains("$id.mrm") || r.text().contains("No such file")) {
+            log("Theme ist (noch) nicht im Katalog – wurde die Wiederherstellung abgeschlossen?")
+        }
+        Shell.run("logcat -c")
+        sh("Designs-App öffnen", "am start -a android.intent.action.VIEW -c android.intent.category.DEFAULT -n $tm/.activity.ThemeDetailActivity -d 'ViewLocalResource://view.local.resource#$id' 2>&1")
+        log("Erscheint „RatioThemes Test 7“ mit „Anwenden“? Dann tippen, ca. 10 s warten, zurück und „7c“ tippen.")
+    }
+
+    fun stage7Result() {
+        log("== Test 7c: Ergebnis ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return }
+        sh("Aktives Theme", "stat -c 'geändert: %y' /data/system/theme; ls -la /data/system/theme | head -30")
+        sh("Rechte", "ls -la /data/system/theme/rights")
+        sh("Lizenzprüfung/Anwenden im Protokoll",
+            "logcat -d 2>/dev/null | grep -i -E 'DrmService|CheckRights|downloadRights|ModuleApplyUtils|Applying theme|ThemeDebug|isLegal|rights file' | tail -60", 8000)
+    }
+
     // ---------------------------------------------------------------- Test 5: eigener Bibliothek-Eintrag
     private val stagingDir get() = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "lib")
 
