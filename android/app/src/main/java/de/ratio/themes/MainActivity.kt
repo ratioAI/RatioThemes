@@ -168,6 +168,9 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { go { stage1Wallpaper() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("1 · Hintergrund setzen") }
             Button(onClick = { go { stage2FullTheme() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("2 · Volles Test-Theme anwenden") }
             Button(onClick = { go { stage3Check() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("3 · Icons und Lizenz prüfen") }
+            Button(onClick = { go { stage7Backup() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("7 · Theme über Xiaomi-Backup importieren") }
+            Button(onClick = { go { stage7Open() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("7b · In Designs-App öffnen") }
+            Button(onClick = { go { stage7Result() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("7c · Ergebnis prüfen") }
             Button(onClick = { go { stage6IconService() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("6 · Icons über Designs-Dienst setzen") }
             Button(onClick = { go { stage6bVariants() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("6b · Icon-Dienst: Varianten testen") }
             Button(onClick = { go { stage5LibraryImport() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("5 · Eigenes Theme in Designs-App legen") }
