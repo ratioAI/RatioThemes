@@ -98,6 +98,17 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(i, "Protokoll teilen"))
     }
 
+    private fun shareFile(f: java.io.File) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
+        val i = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, f.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(i, "Datei teilen"))
+    }
+
     @Composable
     private fun Screen() {
         val scope = rememberCoroutineScope()
@@ -156,6 +167,16 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { go { stage1Wallpaper() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("1 · Hintergrund setzen") }
             Button(onClick = { go { stage2FullTheme() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("2 · Volles Test-Theme anwenden") }
             Button(onClick = { go { stage3Check() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("3 · Icons und Lizenz prüfen") }
+            Button(onClick = {
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        val f = withContext(Dispatchers.IO) { runCatching { probe.dumpLibrary() }.getOrNull() }
+                        busy = false
+                        if (f != null) shareFile(f)
+                    }
+                }
+            }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("4 · Bibliothek auslesen (Datei für Claude)") }
             OutlinedButton(onClick = { go { checkStillActive() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("Hält das Theme noch?") }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
