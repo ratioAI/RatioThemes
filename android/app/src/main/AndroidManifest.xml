@@ -6,6 +6,11 @@
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.android.thememanager" />
+        <package android:name="com.android.settings" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

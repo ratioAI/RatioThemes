@@ -71,6 +71,28 @@ class IconService(private val ctx: Context, private val log: (String) -> Unit) {
         }
     }
 
+    private var cachedStub: Class<*>? = null
+
+    /** Ruft eine Methode mit Signatur (String) bzw. (String, Bitmap) auf; gibt die Antwort als Text zurück. */
+    fun call(binder: IBinder, method: String, arg: String, bmp: Bitmap? = null): String {
+        val stub = cachedStub ?: findStub().also { cachedStub = it }
+        val code = transactionCode(stub, method) ?: return "Transaktion $method unbekannt"
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(binder.interfaceDescriptor ?: "miui.content.res.IThemeService")
+            data.writeString(arg)
+            if (bmp != null) { data.writeInt(1); bmp.writeToParcel(data, 0) }
+            binder.transact(code, data, reply, 0)
+            reply.readException()
+            "${reply.readInt() != 0}"
+        } catch (t: Throwable) {
+            "Fehler: ${t.javaClass.simpleName}: ${t.message}"
+        } finally {
+            data.recycle(); reply.recycle()
+        }
+    }
+
     /** Gibt je Paket zurück, was die Designs-App geantwortet hat. */
     fun saveIcons(icons: Map<String, Bitmap>): Map<String, String> = withBinder { binder ->
         val descriptor = binder.interfaceDescriptor

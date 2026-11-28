@@ -178,6 +178,47 @@ class Probe(private val ctx: Context, private val log: (String) -> Unit) {
         log("Bitte prüfen: Haben Einstellungen, Kamera, Galerie und Uhr jetzt ein gelbes Icon? Evtl. Startbildschirm kurz neu laden (andere Seite und zurück).")
     }
 
+    // ---------------------------------------------------------------- Test 6b: Varianten
+    fun stage6bVariants() {
+        log("== Test 6b: Varianten für den Icon-Dienst ==")
+        val pkg = "com.android.settings"
+        val comp = ctx.packageManager.getLaunchIntentForPackage(pkg)?.component
+        log("Startbildschirm-Eintrag von $pkg: ${comp?.flattenToString() ?: "nicht gefunden"}")
+        val small = TestImages.icon("E")
+        val big = android.graphics.Bitmap.createScaledBitmap(small, 432, 432, true)
+        val keys = buildList {
+            add(pkg)
+            if (comp != null) { add(comp.flattenToString()); add(comp.flattenToShortString()); add(comp.className); add("$pkg#${comp.className}") }
+        }.distinct()
+
+        // Icon-Paket für saveIcon(pfad) in den Ordner der Designs-App legen (die App darf dort sicher lesen).
+        val iconsZip = MtzBuilder.zip(TestImages.TEST_ICON_APPS.mapValues { TestImages.png(TestImages.icon(it.value)) }
+            .mapKeys { "res/drawable-xxhdpi/${it.key}.png" })
+        val local = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "ratio_icons.zip").apply { writeBytes(iconsZip) }
+        val tmFiles = "/sdcard/Android/data/$tm/files"
+        val paths = mutableListOf(local.absolutePath)
+        if (Shell.granted()) {
+            sh("Icon-Paket in Designs-Ordner legen", "cp '${local.absolutePath}' $tmFiles/ratio_icons.zip && cp '${local.absolutePath}' $tmFiles/icons && chmod 666 $tmFiles/ratio_icons.zip $tmFiles/icons; ls -la $tmFiles | head")
+            paths.add(0, "$tmFiles/icons"); paths.add(0, "$tmFiles/ratio_icons.zip")
+            Shell.run("logcat -c")
+        }
+
+        val svc = IconService(ctx, log)
+        svc.withBinder { b ->
+            for (k in keys) {
+                log("  saveCustomizedIcon(\"$k\", 192px) → ${svc.call(b, "saveCustomizedIcon", k, small)}")
+                log("  saveCustomizedIcon(\"$k\", 432px) → ${svc.call(b, "saveCustomizedIcon", k, big)}")
+            }
+            for (p in paths) log("  saveIcon(\"$p\") → ${svc.call(b, "saveIcon", p)}")
+        }
+        if (Shell.granted()) {
+            Thread.sleep(1500)
+            sh("Protokoll der Designs-App", "p=\$(pidof com.android.thememanager); echo pid=\$p; [ -n \"\$p\" ] && logcat -d --pid=\$p 2>/dev/null | tail -80", 9000)
+            sh("Theme-Ordner danach", "ls -la /data/system/theme | head -40; ls -la /data/system/theme/large_icons 2>&1 | head")
+        }
+        log("Bitte prüfen: Hat Einstellungen (oder Kamera/Galerie/Uhr) jetzt ein gelbes Icon?")
+    }
+
     // ---------------------------------------------------------------- Test 5: eigener Bibliothek-Eintrag
     private val stagingDir get() = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "lib")
 
