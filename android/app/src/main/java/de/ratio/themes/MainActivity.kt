@@ -167,6 +167,9 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { go { stage1Wallpaper() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("1 · Hintergrund setzen") }
             Button(onClick = { go { stage2FullTheme() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("2 · Volles Test-Theme anwenden") }
             Button(onClick = { go { stage3Check() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("3 · Icons und Lizenz prüfen") }
+            Button(onClick = { go { stage5LibraryImport() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("5 · Eigenes Theme in Designs-App legen") }
+            Button(onClick = { go { stage5Result() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("5b · Ergebnis prüfen") }
+            OutlinedButton(onClick = { go { removeOwnEntries() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("Test-Einträge entfernen") }
             Button(onClick = {
                 if (!busy) {
                     busy = true

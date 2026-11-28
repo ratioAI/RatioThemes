@@ -159,6 +159,63 @@ class Probe(private val ctx: Context, private val log: (String) -> Unit) {
         log("Wichtig: Sind die gelben Test-Icons auf dem Startbildschirm zu sehen? Bitte im Protokoll mit Ja/Nein antworten.")
     }
 
+    // ---------------------------------------------------------------- Test 5: eigener Bibliothek-Eintrag
+    private val stagingDir get() = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "lib")
+
+    /**
+     * Legt das Test-Theme so in die Bibliothek der Designs-App, wie sie selbst Themes ablegt
+     * (meta/<teil>/<id>.mrm als JSON, content/<teil>/<id>.mrc als Rohdaten) und öffnet es dort.
+     */
+    fun stage5LibraryImport() {
+        log("== Test 5: eigenes Theme in die Bibliothek der Designs-App ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return }
+        removeOwnEntries(quiet = true)
+
+        val icons = TestImages.TEST_ICON_APPS.mapValues { TestImages.png(TestImages.icon(it.value)) }
+        val home = TestImages.jpg(TestImages.wallpaper(Color.rgb(20, 160, 90), Color.rgb(10, 60, 120), "Test 5 · Start"))
+        val lock = TestImages.jpg(TestImages.wallpaper(Color.rgb(20, 20, 30), Color.rgb(20, 160, 90), "Test 5 · Sperre"))
+        val parts = linkedMapOf(
+            "icons" to MtzBuilder.zip(icons.mapKeys { "res/drawable-xxhdpi/${it.key}.png" }),
+            "lockstyle" to MtzBuilder.zip(mapOf("advance/manifest.xml" to MtzBuilder.testLockscreen("RATIOTHEMES TEST 5").toByteArray())),
+            "lockscreen" to lock,
+            "wallpaper" to home,
+        )
+        val lib = LibraryRecords.build("RatioThemes Test 5", parts, previewJpg = home)
+
+        // In den eigenen App-Ordner schreiben, dann per Shell in die Bibliothek kopieren.
+        stagingDir.deleteRecursively()
+        for ((rel, bytes) in lib.files) File(stagingDir, rel).apply { parentFile?.mkdirs() }.writeBytes(bytes)
+        log("Einträge vorbereitet: Theme ${lib.themeId}, Teile ${lib.partIds.keys.joinToString()}")
+
+        sh("In Bibliothek kopieren", "cp -r '${stagingDir.absolutePath}/.' $tmData/ && " +
+            lib.files.keys.joinToString(" ") { "chmod 660 $tmData/$it;" } +
+            " ls -la $tmData/meta/theme/${lib.themeId}.mrm $tmData/content/icons/${lib.partIds["icons"]}.mrc")
+        Shell.run("echo ${lib.themeId} > $tmData/../.ratiothemes_last")
+
+        sh("Designs-App neu starten und Eintrag öffnen",
+            "am force-stop $tm; sleep 1; am start -a android.intent.action.VIEW -d 'ViewLocalResource://view.local.resource#${lib.themeId}' 2>&1")
+        log("Jetzt in der Designs-App: Wird „RatioThemes Test 5“ angezeigt? Dann bitte auf „Anwenden“ tippen, " +
+            "danach zurück in RatioThemes und „5b · Ergebnis prüfen“ tippen.")
+    }
+
+    fun stage5Result() {
+        log("== Test 5b: Ergebnis ==")
+        if (!Shell.granted()) { log("Shizuku fehlt."); return }
+        sh("Aktives Theme", "stat -c 'geändert: %y' /data/system/theme; ls -la /data/system/theme | head -30")
+        sh("Rechte im aktiven Theme", "ls -la /data/system/theme/rights")
+        sh("Bibliothek: unser Eintrag", "id=\$(cat $tmData/../.ratiothemes_last 2>/dev/null); echo \$id; ls -la $tmData/meta/theme/\$id.mrm 2>&1")
+        sh("Systemprotokoll (Theme/Lizenz)",
+            "logcat -d 2>/dev/null | grep -v -E 'SDM|OomAdjuster|MiInputBoost' | grep -i -E 'theme|drm|rights|legal|trial|413' | tail -150", 12000)
+    }
+
+    fun removeOwnEntries(quiet: Boolean = false) {
+        if (!quiet) log("== Eigene Test-Einträge entfernen ==")
+        if (!Shell.granted()) { if (!quiet) log("Shizuku fehlt."); return }
+        val r = Shell.run("cd $tmData && for f in \$(grep -l -r '\"ratioThemes\"' meta 2>/dev/null); do " +
+            "id=\$(basename \$f .mrm); d=\$(dirname \$f | sed 's#^meta/##'); rm -f \"\$f\" \"content/\$d/\$id.mrc\"; rm -rf \"preview/theme/\$id\"; echo entfernt: \$d/\$id; done")
+        if (!quiet) log(r.text().ifBlank { "Nichts zu entfernen." })
+    }
+
     // ---------------------------------------------------------------- Bibliothek komplett auslesen
     /** Schreibt alles, was zum Nachbauen eines lokalen Imports nötig ist, in eine Textdatei und gibt sie zurück. */
     fun dumpLibrary(): File? {
