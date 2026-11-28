@@ -1,6 +1,6 @@
-# 76a6d51b1a8d077181d6b7b3ab964106a669207a (main)
+# 50ff107da1773ace6562207b09b81e0329b2e0c6 (main)
 ## android: success
-Tests: 6 bestanden, 0 fehlgeschlagen
+Tests: 8 bestanden, 0 fehlgeschlagen
 Signatur:
 ```
 Verified using v1 scheme (JAR signing): false
