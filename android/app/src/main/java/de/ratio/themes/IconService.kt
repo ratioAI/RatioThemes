@@ -11,14 +11,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Spricht den exportierten ThemeService der Designs-App an (Aktion com.miui.service.THEMESERVICE).
- * Er bietet saveCustomizedIcon(paketname, bitmap): ein eigenes Icon für eine einzelne App.
- *
- * Das Interface miui.content.res.IThemeService gehört zum HyperOS-Framework. Auf HyperOS 4 ist es im
- * Klassenpfad normaler Apps nicht sichtbar, deshalb wird es nacheinander gesucht:
- * 1. im eigenen Klassenpfad, 2. im Klassenpfad der Designs-App, 3. in den Framework-JARs des Systems.
- * Gefunden wird die Transaktionsnummer (TRANSACTION_saveCustomizedIcon); der Aufruf selbst geht dann
- * direkt über den Binder, ohne die Klasse im eigenen Prozess zu brauchen.
+ * Setzt eigene App-Icons über den exportierten ThemeService der Designs-App (saveCustomizedIcon).
+ * Sein Interface miui.content.res.IThemeService ist auf HyperOS 4 für normale Apps nicht sichtbar.
+ * Deshalb holt [findStub] nur die Transaktionsnummer aus fremden Klassenpfaden, aufgerufen wird direkt über den Binder.
  */
 class IconService(private val ctx: Context, private val log: (String) -> Unit) {
 

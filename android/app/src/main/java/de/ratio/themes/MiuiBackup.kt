@@ -6,13 +6,8 @@ import java.util.UUID
 
 /**
  * Baut ein Backup der Designs-App im Format von Xiaomis Backup-App („MIUI BACKUP“ v2).
- * Die Backup-App (System-App) stellt es wieder her und legt das Theme damit regulär
- * im Katalog der Designs-App an – ohne Root.
- *
- * Aufbau: Textkopf, darauf ein unkomprimiertes Android-Backup (tar) mit
- * apps/<paket>/_manifest und den Bibliotheksdateien unter apps/<paket>/ef/MIUI/theme/.
- * Ordner im Speicher: /sdcard/MIUI/backup/AllBackup/<yyyyMMdd_HHmmss>/ mit
- * "Themes(com.android.thememanager).bak" und "descript.xml".
+ * Als System-App darf die Backup-App es wiederherstellen und legt das Theme so ohne Root regulär im Katalog an.
+ * Aufbau: Textkopf, dahinter ein unkomprimiertes Android-Backup (tar); es liegt mit descript.xml in /sdcard/MIUI/backup/AllBackup/<Zeitstempel>/.
  */
 object MiuiBackup {
 
