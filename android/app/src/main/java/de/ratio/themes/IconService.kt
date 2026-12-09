@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.os.IBinder
 import android.os.Parcel
@@ -11,14 +12,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Spricht den exportierten ThemeService der Designs-App an (Aktion com.miui.service.THEMESERVICE).
- * Er bietet saveCustomizedIcon(paketname, bitmap): ein eigenes Icon für eine einzelne App.
- *
- * Das Interface miui.content.res.IThemeService gehört zum HyperOS-Framework. Auf HyperOS 4 ist es im
- * Klassenpfad normaler Apps nicht sichtbar, deshalb wird es nacheinander gesucht:
- * 1. im eigenen Klassenpfad, 2. im Klassenpfad der Designs-App, 3. in den Framework-JARs des Systems.
- * Gefunden wird die Transaktionsnummer (TRANSACTION_saveCustomizedIcon); der Aufruf selbst geht dann
- * direkt über den Binder, ohne die Klasse im eigenen Prozess zu brauchen.
+ * Setzt eigene App-Icons über den exportierten ThemeService der Designs-App (saveCustomizedIcon).
+ * Sein Interface miui.content.res.IThemeService ist auf HyperOS 4 für normale Apps nicht sichtbar.
+ * Deshalb holt [findStub] nur die Transaktionsnummer aus fremden Klassenpfaden, aufgerufen wird direkt über den Binder.
  */
 class IconService(private val ctx: Context, private val log: (String) -> Unit) {
 
@@ -28,10 +24,14 @@ class IconService(private val ctx: Context, private val log: (String) -> Unit) {
     private fun findStub(): Class<*>? {
         runCatching { return Class.forName(stubName) }
         log("Klasse nicht im eigenen Klassenpfad.")
-        runCatching {
-            val cl = ctx.createPackageContext(tm, Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY).classLoader
-            return Class.forName(stubName, false, cl).also { log("Klasse über die Designs-App gefunden.") }
-        }.onFailure { log("Nicht im Klassenpfad der Designs-App: ${it.javaClass.simpleName}") }
+        if (isSystemApp(tm)) {
+            runCatching {
+                val cl = ctx.createPackageContext(tm, Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY).classLoader
+                return Class.forName(stubName, false, cl).also { log("Klasse über die Designs-App gefunden.") }
+            }.onFailure { log("Nicht im Klassenpfad der Designs-App: ${it.javaClass.simpleName}") }
+        } else {
+            log("Designs-App ist keine System-App, ihr Code wird nicht geladen.")
+        }
         val jars = listOf("/system_ext/framework", "/system/framework", "/product/framework")
             .flatMap { d -> java.io.File(d).listFiles { f -> f.name.endsWith(".jar") }?.toList() ?: emptyList() }
             .filter { it.name.contains("miui", true) || it.name.contains("hyper", true) || it.name.contains("xiaomi", true) }
@@ -44,6 +44,12 @@ class IconService(private val ctx: Context, private val log: (String) -> Unit) {
         }
         return null
     }
+
+    // Auf anderen Geräten kann unter diesem Paketnamen eine beliebige App liegen. Ohne Prüfung liefe
+    // ihr Code in diesem Prozess, der über Shizuku Shell-Befehle ausführen darf.
+    private fun isSystemApp(pkg: String): Boolean = runCatching {
+        (ctx.packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SYSTEM) != 0
+    }.getOrDefault(false)
 
     private fun transactionCode(stub: Class<*>?, method: String): Int? = stub?.let {
         runCatching { it.getDeclaredField("TRANSACTION_$method").apply { isAccessible = true }.getInt(null) }.getOrNull()
