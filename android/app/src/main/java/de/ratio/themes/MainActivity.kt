@@ -185,7 +185,7 @@ class MainActivity : ComponentActivity() {
                         if (f != null) shareFile(f)
                     }
                 }
-            }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("4 · Bibliothek auslesen (Datei zur Auswertung)") }
+            }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("4 · Bibliothek auslesen und teilen") }
             OutlinedButton(onClick = { go { checkStillActive() } }, enabled = !busy && granted, modifier = Modifier.fillMaxWidth()) { Text("Hält das Theme noch?") }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
